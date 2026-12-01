@@ -144,7 +144,7 @@ def task_6_1(seg_pipeline: SegmentationPipeline):
 
     
     # Путь к новому снимку
-    test_image = 'data/degtyarsk_water.tif'
+    test_image = 'data/Iset_ekb.tif'
     output_mask = 'data/full_mask.tif'
     output_geojson = 'data/water_bodies.geojson'
     

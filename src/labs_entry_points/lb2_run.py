@@ -17,72 +17,141 @@ def load_sputnik_image():
 
     # 2. Определяем область интереса (Екатеринбург)
     # Можно задать область прямоугольником
-    # lat1 56.64 lon1 60
-    # lat2 56.84 lon2 60.2
-    DATE_START, DATE_END = '2025-06-01', '2025-08-01'
-    roi = ee.Geometry.Rectangle([60, 56.64, 60.2, 56.79])
+    # # lat1 56.6 lon1 60
+    # # lat2 56.98 lon2 60.95
+    # roi = ee.Geometry.Rectangle([56.6, 60, 56.98, 60.95])  # Екатеринбург
     # Можно задать через конкретные точки
-    # data = {
-    #     'name': ['Point 1', 'Point 2', 'Point 3'],
-    #     'lon': [pt1[1], pt2[1], pt3[1]], # долгота
-    #     'lat': [pt1[0], pt2[0], pt3[0]]  # широта
-    # }
 
-    # # Из табличных координат в геопространственный объект
-    # gdf = gpd.GeoDataFrame(
-    #     data,
-    #     geometry=gpd.points_from_xy(data['lon'], data['lat']),
-    #     crs="EPSG:4326"
-    # )
+    # 2. Период исследования
+    DATE_START = '2025-06-01'
+    DATE_END = '2025-08-01'
 
-    # Создаем ROI как прямоугольник по границам точек
-    # min_lon, min_lat, max_lon, max_lat = gdf.total_bounds
-    # roi = ee.Geometry.Rectangle([min_lon, min_lat, max_lon, max_lat])
-    
-    # 3. Поиск снимка Sentinel-2 (лето 2025, облачность < 20%)
+    # 3. Координаты треугольника (широта, долгота)
+    pt1 = (56.923620, 60.746841)
+    pt2 = (56.869242, 60.395965)
+    pt3 = (56.732388, 60.608825)
+
+    # # Создание полигона (долгота, широта)
+    # roi = ee.Geometry.Polygon([[
+    #     [pt1[1], pt1[0]],
+    #     [pt2[1], pt2[0]],
+    #     [pt3[1], pt3[0]],
+    #     [pt1[1], pt1[0]]
+    # ]], proj='EPSG:4326')
+
+    # Находим границы по трём заданным точкам
+    lats = [pt1[0], pt2[0], pt3[0]]
+    lons = [pt1[1], pt2[1], pt3[1]]
+
+    min_lat = min(lats)
+    max_lat = max(lats)
+    min_lon = min(lons)
+    max_lon = max(lons)
+
+    roi = ee.Geometry.Rectangle([
+        min_lon,
+        min_lat,
+        max_lon,
+        max_lat
+    ], proj='EPSG:4326', geodesic=False)
+
+    # 4. Получаем коллекцию Sentinel-2
     collection = (
-    ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+        ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
         .filterBounds(roi)
         .filterDate(DATE_START, DATE_END)
-        .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 10))
-        # .filter(ee.Filter.contains(leftField='.geo', rightValue=roi))
-        .sort('CLOUDY_PIXEL_PERCENTAGE')
+        .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 40))
     )
 
-    # 4. Проверка наличия снимков
     size = collection.size().getInfo()
-    print(f"Найдено снимков: {size}")
+    print(f"Найдено снимков Sentinel-2: {size}")
+
     if size == 0:
-        raise SystemExit("Снимки над участком не найдены")
+        raise SystemExit("Снимки Sentinel-2 не найдены")
 
-    image = collection.first()
-    index = image.get('system:index').getInfo()
-    date = image.date().format('YYYY-MM-dd HH:mm').getInfo()
-    cloudiness = image.get('CLOUDY_PIXEL_PERCENTAGE').getInfo()
-    print(f"Снимок: {index}")
-    print(f"Дата снимка: {date}, облачность: {cloudiness}%")
+    # 5. Маскирование облаков и теней
+    def mask_s2_clouds(img):
+        scl = img.select('SCL')
 
-    dw = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1').filter(ee.Filter.eq('system:index', index))
-    if dw.size().getInfo() == 0:
-        raise SystemExit(f"Для снимка {index} нет маски Dynamic World")
+        # Исключаем:
+        # 0 - No data
+        # 1 - Saturated / defective
+        # 3 - Cloud shadows
+        # 8 - Cloud medium probability
+        # 9 - Cloud high probability
+        # 10 - Thin cirrus
+        # 11 - Snow / ice
+        mask = (
+            scl.neq(0)
+            .And(scl.neq(1))
+            .And(scl.neq(3))
+            .And(scl.neq(8))
+            .And(scl.neq(9))
+            .And(scl.neq(10))
+            .And(scl.neq(11))
+        )
 
-    # label: 0 - вода, 1 - деревья, 2 - трава, 3 - затопляемая растительность, 4 - посевы,
-    # 5 - кустарники, 6 - застройка, 7 - голая почва, 8 - снег и лед; 255 - нет данных
-    label = dw.first().select('label').unmask(255).toByte()
+        return img.updateMask(mask).select(
+            ['B4', 'B3', 'B2', 'B8', 'B11']
+        )
 
-    # Сетка 10-метрового канала B4 снимка, чтобы снимок и маска совпадали попиксельно
-    projection = image.select('B4').projection().getInfo()
+    # Применяем маску ко всем снимкам
+    collection_masked = collection.map(mask_s2_clouds)
 
-    # Прямоугольник в проекции снимка (UTM): в UTM прямоугольник в градусах повернут,
-    # и углы экспорта вне него заполнялись бы нулями
-    region = roi.bounds(1, projection['crs'])
+    # 6. Создаём единый композит из всех снимков
+    # median() выбирает медианное значение каждого пикселя
+    image = collection_masked.median().clip(roi)
 
+    print("Композит Sentinel-2 создан")
+
+    # 7. Получаем проекцию исходного 10-метрового канала B4
+    projection = (
+        ee.Image(collection.first())
+        .select('B4')
+        .projection()
+        .getInfo()
+    )
+
+    # 8. Получаем коллекцию Dynamic World
+    dw_collection = (
+        ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
+        .filterBounds(roi)
+        .filterDate(DATE_START, DATE_END)
+        .select('label')
+    )
+
+    dw_size = dw_collection.size().getInfo()
+    print(f"Найдено изображений Dynamic World: {dw_size}")
+
+    if dw_size == 0:
+        raise SystemExit("Изображения Dynamic World не найдены")
+
+    # 9. Получаем наиболее часто встречающийся класс
+    # за весь период исследования
+    label = (
+        dw_collection
+        .reduce(ee.Reducer.mode())
+        .rename('label')
+        .unmask(255)
+        .toByte()
+        .clip(roi)
+    )
+
+    print("Композит Dynamic World создан")
+
+    # 10. Формируем список экспортируемых изображений
     exports = {
-        'degtyarsk_water': image.select(['B4', 'B3', 'B2', 'B8', 'B11']),
-        'dynamic_world_label': label,
+        'Iset_ekb': image,
+        'dynamic_world_label': label
     }
 
+    # Прямоугольная рамка экспорта в проекции Sentinel-2.
+    # Сами данные за пределами треугольника будут замаскированы.
+    region = roi.bounds(1, projection['crs'])
+
+    # 11. Экспорт GeoTIFF
     for name, export_image in exports.items():
+
         task = ee.batch.Export.image.toDrive(
             image=export_image,
             description=name,
@@ -94,14 +163,15 @@ def load_sputnik_image():
             fileFormat='GeoTIFF',
             maxPixels=1e9
         )
+
         task.start()
         print(f"Задача экспорта {name} запущена!")
 
-    print("После завершения скачайте degtyarsk_water и dynamic_world_label.tif в папку data/")
+    print("После завершения скачайте Iset_ekb и dynamic_world_label.tif в папку data/")
 
 
 def task_1_2(pipeline: WaterQualityPipelineExtended):
-    path_to_file = 'data/degtyarsk_water.tif'
+    path_to_file = 'data/Iset_ekb.tif'
     pipeline.load_raster(path_to_file)
 
 def task_2_1(pipeline: WaterQualityPipelineExtended):
@@ -146,7 +216,7 @@ def task_6_1(pipeline: WaterQualityPipelineExtended):
     print(f"Диапазон NH4: {pipeline.points_gdf['NH4_mgL'].min():.2f} - {pipeline.points_gdf['NH4_mgL'].max():.2f} мг/л")
 
 def lb2_run():
-    #load_sputnik_image()
+    # load_sputnik_image()
     pipeline = WaterQualityPipelineExtended()
     task_1_2(pipeline)
     task_2_1(pipeline)

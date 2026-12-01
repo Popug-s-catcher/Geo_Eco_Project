@@ -88,7 +88,7 @@ class WaterQualityPipelineAnalytics(WaterQualityPipelineExtended):
         self,
         name="Аналитический пайплайн",
         data_path='class_data/points_with_clusters.geojson',
-        s2_path='data/degtyarsk_water.tif'
+        s2_path='data/Iset_ekb.tif'
     ):
         super().__init__(name)
         self.train_dir = 'reports'

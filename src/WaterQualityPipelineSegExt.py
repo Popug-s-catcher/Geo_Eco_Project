@@ -109,7 +109,7 @@ class WaterQualityPipelineSegExt(WaterQualityPipelineExtended):
             classes = ref.read(1)
         return np.isin(classes, water_classes).astype(np.uint8)
 
-    def create_dataset_from_pract2(self, raster_path='data/degtyarsk_water.tif', dynamic_world_path='data/dynamic_world_label.tif', 
+    def create_dataset_from_pract2(self, raster_path='data/Iset_ekb.tif', dynamic_world_path='data/dynamic_world_label.tif', 
                                    output_dir='water_dataset', patch_size=256, stride=32, save_4band=True):
         """
         Использует спутниковый снимок из Практической работы №2 и создает набор патчей (изображений) с соответствующими масками воды.
